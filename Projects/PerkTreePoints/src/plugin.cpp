@@ -1,12 +1,12 @@
 // PerkTreePoints -- per-tree perk points for the zz_levelcap modpack (KCD2 1.5.6 Steam, WHGame 0x6A350E20).
 //
 // Replaces PerkDiagnostic.dll ("Perk Progression Controller", one global 42-point schedule for every tree).
-// Here every tree owns exactly as many points as it has attainable perks, and a tree gains one point at each
-// level where one of its perks unlocks -- so the points of a tree can always be spent and never pile up.
+// Here every tree owns exactly as many points as it has attainable perks, paid out gradually up to level 80 and
+// always behind the unlocks -- points never pile up, and there is a real choice until the tree is complete.
 //
 //   available(tree) = max(0, target(tree, level) - spent(tree))
-//   target(tree, L) = number of entries <= L in that tree's unlock list below (generated offline from the
-//                     installed perk tables: visibility 2 perks, minus one per effective exclusive pair)
+//   target(tree, L) = number of entries <= L in that tree's point list below (generated offline from the
+//                     installed perk tables; total = attainable perks, reached at level 80)
 //   spent(tree)     = the player's own perks of that tree (definition visibility == 2), counted live
 //
 // Memory layout (WHGame 1.5.6, cross-checked against PerkDiagnostic.dll v29 and libKCD2 headers):
@@ -50,28 +50,30 @@ enum class Kind { Stat, Skill, Main };
 struct Tree { Kind kind; int idx; const char* name; int lv[48]; };
 
 // Generated from the installed tables (zz_levelcap relayout + perk mods, effective exclusivity table).
-// One entry per attainable perk = the level at which that point is granted.
+// One entry per attainable perk = the level at which that point is granted.  v1.2 schedule: points run
+// linearly from the tree's first unlock to level 80 and stay at least 2 below the unlocked count before 80,
+// so there is always a choice until 80, and every perk is affordable at 80.
 const Tree kTrees[] = {
-    {Kind::Skill, 0, "stealth", {3,4,5,7,9,11,13,16,18,20,23,26,28,31,34,37,40,43,46,49,52,55,59,62,70}},
-    {Kind::Skill, 1, "horse", {3,4,5,6,8,9,11,12,14,16,18,20,22,24,26,28,31,33,35,38,40,42,45,47,50,52,58,60,63,66,68,70,70,71}},
-    {Kind::Skill, 2, "warfare", {3,4,5,7,8,10,12,14,16,19,21,23,26,28,31,36,39,41,44,47,50,56,59,62,65,70,74}},
-    {Kind::Skill, 4, "thievery", {3,4,5,7,8,10,12,14,16,19,21,23,26,28,31,33,36,39,41,44,47,50,53,56,59,62,65}},
-    {Kind::Skill, 6, "alchemy", {3,4,5,6,8,9,11,14,16,18,20,22,24,26,28,31,35,38,40,42,45,47,50,52,55,58,60,63,66,68,70,71,74}},
-    {Kind::Skill, 8, "craftsmanship", {3,4,5,7,9,11,13,15,17,20,22,25,27,30,33,36,38,41,44,47,50,53,57,60,63}},
-    {Kind::Skill, 13, "drinking", {3,4,5,7,9,11,13,15,17,19,22,24,26,29,32,34,37,40,43,46,49,52,55,58,61,64}},
-    {Kind::Skill, 14, "survival", {3,4,5,7,9,11,13,15,17,20,22,25,27,30,33,36,38,41,44,47,50,53,57,60,63,70}},
-    {Kind::Skill, 16, "sword", {3,7,9,11,13,15,17,19,22,24,26,29,32,34,37,40,43,46,49,52,55,58,61,64}},
-    {Kind::Skill, 17, "mace", {3,4,5,7,9,11,13,16,18,20,23,26,28,31,34,37,40,43,46,49,52,55,59,62}},
-    {Kind::Skill, 19, "marksmanship", {2,3,4,5,7,9,11,13,16,18,20,23,26,28,31,34,37,40,43,46,49,52,55,59,62}},
-    {Kind::Skill, 23, "polearm", {3,4,6,7,9,11,14,16,19,21,24,27,29,32,35,38,41,44,48,51,54,58,61}},
-    {Kind::Skill, 24, "unarmed", {3,4,5,7,9,11,13,15,17,20,22,25,27,30,33,36,38,41,44,47,50,53,57,60,63}},
-    {Kind::Skill, 26, "scholarship", {3,4,5,7,9,11,13,15,17,19,22,24,26,29,32,34,37,40,43,46,49,52,55,58,61,64}},
-    {Kind::Skill, 34, "houndmaster", {2,3,5,6,8,10,12,15,17,20,22,25,28,31,33,36,39,43,46,49,52,55,59,62}},
-    {Kind::Main, 0, "main", {4,5,6,7,8,10,12,13,15,16,18,20,21,23,25,29,31,34,36,38,41,43,47,49,51,53,58,62,65,67,69,70,70,72,74,74,77,78,79,80,80}},
-    {Kind::Stat, 0, "strength", {3,4,5,7,8,10,12,14,16,19,21,23,26,28,31,33,36,39,44,47,50,53,56,59,62,65,70}},
-    {Kind::Stat, 1, "agility", {3,4,5,7,8,10,12,14,16,19,21,23,26,28,31,33,36,39,41,44,47,50,53,56,59,62,65}},
-    {Kind::Stat, 2, "vitality", {3,4,5,7,8,10,12,14,16,18,20,23,25,27,30,32,35,38,43,46,48,51,54,57,60,63,66,70}},
-    {Kind::Stat, 3, "speech", {3,4,5,7,9,11,13,15,17,20,22,25,27,30,33,36,38,44,47,50,53,57,60,63,70}},
+    {Kind::Skill, 0, "stealth", {6,9,12,15,18,21,24,27,31,34,37,40,43,46,49,52,56,59,62,65,68,71,74,80,80}},
+    {Kind::Skill, 1, "horse", {5,7,9,12,14,16,19,21,23,25,28,30,32,35,37,39,41,44,46,48,51,53,55,58,60,62,64,67,69,71,74,76,80,80}},
+    {Kind::Skill, 2, "warfare", {5,8,11,14,17,20,23,26,28,31,34,37,40,43,46,49,52,54,57,60,63,66,69,72,75,80,80}},
+    {Kind::Skill, 4, "thievery", {5,8,11,14,17,20,23,26,28,31,34,37,40,43,46,49,52,54,57,60,63,66,69,72,75,80,80}},
+    {Kind::Skill, 6, "alchemy", {5,7,10,12,14,17,19,21,24,26,28,31,33,36,38,40,43,45,47,50,52,54,57,59,62,64,66,69,71,73,76,80,80}},
+    {Kind::Skill, 8, "craftsmanship", {6,9,12,15,18,21,24,27,31,34,37,40,43,46,49,52,56,59,62,65,68,71,74,80,80}},
+    {Kind::Skill, 13, "drinking", {5,8,11,14,17,20,23,26,29,32,35,38,41,44,47,50,53,56,59,62,65,68,71,74,80,80}},
+    {Kind::Skill, 14, "survival", {5,8,11,14,17,20,23,26,29,32,35,38,41,44,47,50,53,56,59,62,65,68,71,74,80,80}},
+    {Kind::Skill, 16, "sword", {9,11,13,15,19,22,25,28,32,35,38,41,45,48,51,54,58,61,64,67,71,74,80,80}},
+    {Kind::Skill, 17, "mace", {6,9,12,15,19,22,25,28,32,35,38,41,45,48,51,54,58,61,64,67,71,74,80,80}},
+    {Kind::Skill, 19, "marksmanship", {5,8,11,14,17,20,24,27,30,33,36,39,43,46,49,52,55,58,62,65,68,71,74,80,80}},
+    {Kind::Skill, 23, "polearm", {6,9,13,16,19,23,26,30,33,36,40,43,47,50,53,57,60,64,67,70,74,80,80}},
+    {Kind::Skill, 24, "unarmed", {6,9,12,15,18,21,24,27,31,34,37,40,43,46,49,52,56,59,62,65,68,71,74,80,80}},
+    {Kind::Skill, 26, "scholarship", {5,8,11,14,17,20,23,26,29,32,35,38,41,44,47,50,53,56,59,62,65,68,71,74,80,80}},
+    {Kind::Skill, 34, "houndmaster", {5,8,11,15,18,21,25,28,31,34,38,41,44,48,51,54,57,61,64,67,71,74,80,80}},
+    {Kind::Main, 0, "main", {6,7,9,11,13,15,17,19,20,22,24,26,28,30,32,34,36,38,41,43,47,49,51,53,58,62,65,67,69,70,70,72,74,74,77,78,79,80,80,80,80}},
+    {Kind::Stat, 0, "strength", {5,8,11,14,17,20,23,26,28,31,34,37,40,43,46,49,52,54,57,60,63,66,69,72,75,80,80}},
+    {Kind::Stat, 1, "agility", {5,8,11,14,17,20,23,26,28,31,34,37,40,43,46,49,52,54,57,60,63,66,69,72,75,80,80}},
+    {Kind::Stat, 2, "vitality", {5,8,11,14,16,19,22,25,28,30,33,36,39,41,44,47,50,53,55,58,61,64,67,69,72,75,80,80}},
+    {Kind::Stat, 3, "speech", {6,9,12,15,18,21,24,27,31,34,37,40,43,46,49,52,56,59,62,65,68,71,74,80,80}},
 };
 constexpr int kNumTrees = static_cast<int>(sizeof(kTrees) / sizeof(kTrees[0]));
 
@@ -332,7 +334,7 @@ bool g_registered = false;
 
 }  // namespace
 
-KCSE_PLUGIN_INFO("PerkTreePoints", "zz_levelcap modpack", 2);
+KCSE_PLUGIN_INFO("PerkTreePoints", "zz_levelcap modpack", 3);
 KCSE_PLUGIN_LOAD(kcse)
 {
     const std::uint32_t stamp = REL::Module::get().timestamp();
@@ -363,6 +365,6 @@ KCSE_PLUGIN_LOAD(kcse)
             g_dumpPending = 1;
         }
     });
-    PTP_LOG("v1.1 loaded: mode=%d (%s), %d trees", g_mode, g_mode == 2 ? "ACTIVE" : g_mode == 1 ? "PREVIEW" : "off", kNumTrees);
+    PTP_LOG("v1.2 loaded: mode=%d (%s), %d trees", g_mode, g_mode == 2 ? "ACTIVE" : g_mode == 1 ? "PREVIEW" : "off", kNumTrees);
     return true;
 }
