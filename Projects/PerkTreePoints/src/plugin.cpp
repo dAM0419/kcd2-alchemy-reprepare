@@ -118,10 +118,16 @@ using RemoveFn  = bool(__fastcall*)(void* perkList, const void* guid);
 DerivedFn f_derived = nullptr;
 RemoveFn  f_remove = nullptr;
 
-double Now()
+double Now()   // wall clock (the game's UI timer did not advance for this task in v1)
 {
-    auto* env = SSystemGlobalEnvironment::GetInstance();
-    return (env && env->pTimer) ? env->pTimer->GetCurrTimeD(Offsets::ITimer::ETIMER_UI) : 0.0;
+    LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
+    return static_cast<double>(c.QuadPart) / static_cast<double>(f.QuadPart);
+}
+int g_lastGate = -1;
+void Gate(int g, const char* why)
+{
+    if (g_dumpPending > 0 && g != g_lastGate) PTP_LOG("waiting: %s", why);
+    g_lastGate = g;
 }
 
 void* GetSoul()
@@ -188,14 +194,13 @@ void TickBody()
     g_nextTick = now + 0.2;
     if (g_loadAt >= 0.0 && now - g_loadAt < 3.0) return;      // let a fresh load settle
 
-    auto* fw = CCryAction::GetInstance();
-    if (!fw || fw->m_bLoadingSaveGame) return;
     void* soul = GetSoul();
-    if (!soul) return;
+    if (!soul) { Gate(1, "no player soul"); return; }
     auto* slots = At<std::uint16_t*>(soul, 0x7B0);
-    if (!slots) return;
+    if (!slots) { Gate(2, "no point block [soul+0x7B0]"); return; }
     void** b; void** e;
-    if (!PerkRange(soul, b, e)) return;
+    if (!PerkRange(soul, b, e)) { Gate(3, "perk list not readable"); return; }
+    g_lastGate = 0;
 
     int spent[kNumTrees] = {};
     int unclassified = 0, unresolved = 0;
@@ -327,7 +332,7 @@ bool g_registered = false;
 
 }  // namespace
 
-KCSE_PLUGIN_INFO("PerkTreePoints", "zz_levelcap modpack", 1);
+KCSE_PLUGIN_INFO("PerkTreePoints", "zz_levelcap modpack", 2);
 KCSE_PLUGIN_LOAD(kcse)
 {
     const std::uint32_t stamp = REL::Module::get().timestamp();
@@ -358,6 +363,6 @@ KCSE_PLUGIN_LOAD(kcse)
             g_dumpPending = 1;
         }
     });
-    PTP_LOG("v1 loaded: mode=%d (%s), %d trees", g_mode, g_mode == 2 ? "ACTIVE" : g_mode == 1 ? "PREVIEW" : "off", kNumTrees);
+    PTP_LOG("v1.1 loaded: mode=%d (%s), %d trees", g_mode, g_mode == 2 ? "ACTIVE" : g_mode == 1 ? "PREVIEW" : "off", kNumTrees);
     return true;
 }
