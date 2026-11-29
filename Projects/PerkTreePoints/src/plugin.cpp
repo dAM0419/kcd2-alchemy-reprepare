@@ -53,6 +53,7 @@ struct Tree { Kind kind; int idx; const char* name; int lv[48]; };
 // perks hidden by zz_perkprune, plus zz_capstone).  One entry per attainable perk = the level at which that point
 // is granted.  Schedule: the N ordinary perks spread evenly over levels 1..80 (point i at ceil(80*i/N)), never
 // more than the perks unlocked at that level; the fishing tree (bohemianangler, perks up to 30) over 1..30.
+// v1.5 (perk audit 2026-11-30): Butcher and three orphaned mastery copies hidden, Wildrider / Golden Tongue moved.
 // zz_capstone late perks (one per trade-off pair, gated on owning one side) add their point at their own level, 95.
 const Tree kTrees[] = {
     {Kind::Skill, 0, "stealth", {4,8,12,16,20,23,27,31,35,39,42,46,50,54,58,61,65,69,73,77,80}},
@@ -63,7 +64,7 @@ const Tree kTrees[] = {
     {Kind::Skill, 8, "craftsmanship", {4,7,11,14,18,21,25,28,32,35,39,42,46,49,53,56,60,63,67,70,74,77,80}},
     {Kind::Skill, 10, "fishing", {6,7,8,10,11,12,14,15,16,18,19,20,22,23,24,26,27,29,30}},
     {Kind::Skill, 13, "drinking", {3,6,9,12,15,18,21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,80}},
-    {Kind::Skill, 14, "survival", {4,7,10,13,16,20,23,26,29,32,36,39,42,45,48,52,55,58,61,64,68,71,74,77,80}},
+    {Kind::Skill, 14, "survival", {4,7,10,14,17,20,24,27,30,34,37,40,44,47,50,54,57,60,64,67,70,74,77,80}},
     {Kind::Skill, 16, "sword", {4,8,11,15,19,22,26,30,33,37,40,44,48,51,55,59,62,66,70,73,77,80}},
     {Kind::Skill, 17, "mace", {4,7,11,14,18,21,25,28,32,35,39,42,46,49,53,56,60,63,67,70,74,77,80}},
     {Kind::Skill, 19, "marksmanship", {4,8,12,16,20,23,27,31,35,39,42,46,50,54,58,61,65,69,73,77,80}},
@@ -71,7 +72,7 @@ const Tree kTrees[] = {
     {Kind::Skill, 24, "unarmed", {4,7,10,14,17,20,24,27,30,34,37,40,44,47,50,54,57,60,64,67,70,74,77,80}},
     {Kind::Skill, 26, "scholarship", {4,8,12,16,20,23,27,31,35,39,42,46,50,54,58,61,65,69,73,77,80}},
     {Kind::Skill, 34, "houndmaster", {4,8,12,16,20,23,27,31,35,39,42,46,50,54,58,61,65,69,73,77,80}},
-    {Kind::Main, 0, "main", {3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33,35,37,39,42,44,46,48,50,52,54,58,62,65,67,69,70,70,72,74,74,77,78,80,95,95}},
+    {Kind::Main, 0, "main", {3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33,35,37,39,42,44,46,48,50,52,54,56,62,65,67,69,70,70,72,74,74,77,78,80,95,95}},
     {Kind::Stat, 0, "strength", {4,7,10,13,16,20,23,26,29,32,36,39,42,45,48,52,55,58,61,64,68,71,74,77,80}},
     {Kind::Stat, 1, "agility", {4,7,11,14,18,21,25,28,32,35,39,42,46,49,53,56,60,63,67,70,74,77,80}},
     {Kind::Stat, 2, "vitality", {4,7,10,13,16,19,22,25,28,31,34,37,40,44,47,50,53,56,59,62,65,68,71,74,77,80}},
@@ -367,6 +368,6 @@ KCSE_PLUGIN_LOAD(kcse)
             g_dumpPending = 1;
         }
     });
-    PTP_LOG("v1.4 loaded: mode=%d (%s), %d trees", g_mode, g_mode == 2 ? "ACTIVE" : g_mode == 1 ? "PREVIEW" : "off", kNumTrees);
+    PTP_LOG("v1.5 loaded: mode=%d (%s), %d trees", g_mode, g_mode == 2 ? "ACTIVE" : g_mode == 1 ? "PREVIEW" : "off", kNumTrees);
     return true;
 }
