@@ -49,29 +49,32 @@ constexpr std::uint32_t kSkipSkillMask = 0x2240220;   // skill ids without a pla
 enum class Kind { Stat, Skill, Main };
 struct Tree { Kind kind; int idx; const char* name; int lv[48]; };
 
-// Generated from the installed tables (zz_levelcap relayout + perk mods, effective exclusivity table).
-// One entry per attainable perk = the level at which that point is granted.  v1.3 schedule: N points spread
-// evenly over levels 1..80 (point i at ceil(80*i/N)); never more than the perks unlocked at that level.
+// Generated from the installed tables (zz_levelcap relayout + perk mods, effective exclusivity table, minus the
+// perks hidden by zz_perkprune, plus zz_capstone).  One entry per attainable perk = the level at which that point
+// is granted.  Schedule: the N ordinary perks spread evenly over levels 1..80 (point i at ceil(80*i/N)), never
+// more than the perks unlocked at that level; the fishing tree (bohemianangler, perks up to 30) over 1..30.
+// zz_capstone late perks (one per trade-off pair, gated on owning one side) add their point at their own level, 95.
 const Tree kTrees[] = {
-    {Kind::Skill, 0, "stealth", {4,7,10,13,16,20,23,26,29,32,36,39,42,45,48,52,55,58,61,64,68,71,74,77,80}},
-    {Kind::Skill, 1, "horse", {3,5,8,10,12,15,17,19,22,24,26,29,31,33,36,38,40,43,45,48,50,52,55,57,59,62,64,66,69,71,73,76,78,80}},
-    {Kind::Skill, 2, "warfare", {3,6,9,12,15,18,21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,80}},
-    {Kind::Skill, 4, "thievery", {3,6,9,12,15,18,21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,80}},
-    {Kind::Skill, 6, "alchemy", {3,5,8,10,13,15,17,20,22,25,27,30,32,34,37,39,42,44,47,49,51,54,56,59,61,64,66,68,71,73,76,78,80}},
-    {Kind::Skill, 8, "craftsmanship", {4,7,10,13,16,20,23,26,29,32,36,39,42,45,48,52,55,58,61,64,68,71,74,77,80}},
-    {Kind::Skill, 13, "drinking", {4,7,10,13,16,19,22,25,28,31,34,37,40,44,47,50,53,56,59,62,65,68,71,74,77,80}},
-    {Kind::Skill, 14, "survival", {4,7,10,13,16,19,22,25,28,31,34,37,40,44,47,50,53,56,59,62,65,68,71,74,77,80}},
-    {Kind::Skill, 16, "sword", {4,7,10,14,17,20,24,27,30,34,37,40,44,47,50,54,57,60,64,67,70,74,77,80}},
-    {Kind::Skill, 17, "mace", {4,7,10,14,17,20,24,27,30,34,37,40,44,47,50,54,57,60,64,67,70,74,77,80}},
-    {Kind::Skill, 19, "marksmanship", {4,7,10,13,16,20,23,26,29,32,36,39,42,45,48,52,55,58,61,64,68,71,74,77,80}},
-    {Kind::Skill, 23, "polearm", {4,7,11,14,18,21,25,28,32,35,39,42,46,49,53,56,60,63,67,70,74,77,80}},
-    {Kind::Skill, 24, "unarmed", {4,7,10,13,16,20,23,26,29,32,36,39,42,45,48,52,55,58,61,64,68,71,74,77,80}},
-    {Kind::Skill, 26, "scholarship", {4,7,10,13,16,19,22,25,28,31,34,37,40,44,47,50,53,56,59,62,65,68,71,74,77,80}},
-    {Kind::Skill, 34, "houndmaster", {4,7,10,14,17,20,24,27,30,34,37,40,44,47,50,54,57,60,64,67,70,74,77,80}},
-    {Kind::Main, 0, "main", {4,5,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,41,43,47,49,51,53,58,62,65,67,69,70,70,72,74,74,77,78,79,80,80}},
-    {Kind::Stat, 0, "strength", {3,6,9,12,15,18,21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,80}},
-    {Kind::Stat, 1, "agility", {3,6,9,12,15,18,21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,80}},
-    {Kind::Stat, 2, "vitality", {3,6,9,12,15,18,20,23,26,29,32,35,38,40,43,46,49,52,55,58,60,63,66,69,72,75,78,80}},
+    {Kind::Skill, 0, "stealth", {4,8,12,16,20,23,27,31,35,39,42,46,50,54,58,61,65,69,73,77,80}},
+    {Kind::Skill, 1, "horse", {4,6,9,12,14,17,20,23,25,28,31,34,36,39,42,45,47,50,53,56,58,61,64,67,69,72,75,78,80}},
+    {Kind::Skill, 2, "warfare", {3,6,9,12,15,18,21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,80,95}},
+    {Kind::Skill, 4, "thievery", {4,7,10,13,16,19,22,25,28,31,34,37,40,44,47,50,53,56,59,62,65,68,71,74,77,80}},
+    {Kind::Skill, 6, "alchemy", {3,6,9,12,14,17,20,23,25,28,31,34,36,39,42,45,47,50,53,56,58,61,64,67,69,72,75,78,80}},
+    {Kind::Skill, 8, "craftsmanship", {4,7,11,14,18,21,25,28,32,35,39,42,46,49,53,56,60,63,67,70,74,77,80}},
+    {Kind::Skill, 10, "fishing", {6,7,8,10,11,12,14,15,16,18,19,20,22,23,24,26,27,29,30}},
+    {Kind::Skill, 13, "drinking", {3,6,9,12,15,18,21,24,27,30,33,36,39,42,45,48,51,54,57,60,63,66,69,72,75,78,80}},
+    {Kind::Skill, 14, "survival", {4,7,10,13,16,20,23,26,29,32,36,39,42,45,48,52,55,58,61,64,68,71,74,77,80}},
+    {Kind::Skill, 16, "sword", {4,8,11,15,19,22,26,30,33,37,40,44,48,51,55,59,62,66,70,73,77,80}},
+    {Kind::Skill, 17, "mace", {4,7,11,14,18,21,25,28,32,35,39,42,46,49,53,56,60,63,67,70,74,77,80}},
+    {Kind::Skill, 19, "marksmanship", {4,8,12,16,20,23,27,31,35,39,42,46,50,54,58,61,65,69,73,77,80}},
+    {Kind::Skill, 23, "polearm", {5,9,14,18,23,27,32,36,40,45,49,54,58,63,67,72,76,80}},
+    {Kind::Skill, 24, "unarmed", {4,7,10,14,17,20,24,27,30,34,37,40,44,47,50,54,57,60,64,67,70,74,77,80}},
+    {Kind::Skill, 26, "scholarship", {4,8,12,16,20,23,27,31,35,39,42,46,50,54,58,61,65,69,73,77,80}},
+    {Kind::Skill, 34, "houndmaster", {4,8,12,16,20,23,27,31,35,39,42,46,50,54,58,61,65,69,73,77,80}},
+    {Kind::Main, 0, "main", {3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33,35,37,39,42,44,46,48,50,52,54,58,62,65,67,69,70,70,72,74,74,77,78,80,95,95}},
+    {Kind::Stat, 0, "strength", {4,7,10,13,16,20,23,26,29,32,36,39,42,45,48,52,55,58,61,64,68,71,74,77,80}},
+    {Kind::Stat, 1, "agility", {4,7,11,14,18,21,25,28,32,35,39,42,46,49,53,56,60,63,67,70,74,77,80}},
+    {Kind::Stat, 2, "vitality", {4,7,10,13,16,19,22,25,28,31,34,37,40,44,47,50,53,56,59,62,65,68,71,74,77,80}},
     {Kind::Stat, 3, "speech", {4,7,10,13,16,20,23,26,29,32,36,39,42,45,48,52,55,58,61,64,68,71,74,77,80}},
 };
 constexpr int kNumTrees = static_cast<int>(sizeof(kTrees) / sizeof(kTrees[0]));
@@ -364,6 +367,6 @@ KCSE_PLUGIN_LOAD(kcse)
             g_dumpPending = 1;
         }
     });
-    PTP_LOG("v1.3 loaded: mode=%d (%s), %d trees", g_mode, g_mode == 2 ? "ACTIVE" : g_mode == 1 ? "PREVIEW" : "off", kNumTrees);
+    PTP_LOG("v1.4 loaded: mode=%d (%s), %d trees", g_mode, g_mode == 2 ? "ACTIVE" : g_mode == 1 ? "PREVIEW" : "off", kNumTrees);
     return true;
 }
