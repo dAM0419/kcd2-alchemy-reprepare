@@ -107,7 +107,7 @@ void* Aux()
     return VCall<void*>(env->pRenderer, 0x638 / 8);
 }
 
-constexpr int kMaxTri = 4000;          // vertices: 2 ribbons x 319 quads + disc
+constexpr int kMaxTri = 5200;          // vertices: 2 ribbons x 419 quads + disc
 V3     g_vtx[kMaxTri];
 ColorB g_col[kMaxTri];
 int    g_nv = 0;
@@ -121,7 +121,7 @@ inline void Tri(V3 a, ColorB ca, V3 b, ColorB cb, V3 c, ColorB cc)
 }
 
 // ---- prediction ----------------------------------------------------------------------------------
-constexpr int kMaxPts = 320;
+constexpr int kMaxPts = 420;            // v4.8 log: 320 ran out at ~957 m on a 45 deg shot
 V3    g_pts[kMaxPts];
 V3    g_vel[kMaxPts];
 float g_s[kMaxPts];        // path length
@@ -162,7 +162,7 @@ bool Ray(V3 a, V3 b, V3& hp, V3& hn)
 
 void Simulate(V3 p0, V3 v0)
 {
-    g_np = 0; g_hit = false; g_hitTerrain = false;
+    g_np = 0; g_hit = false; g_hitTerrain = false; g_hp = V3{}; g_hn = V3{ 0, 0, 1 };   // no stale impact in hit=0 logs
     g_pts[0] = p0; g_vel[0] = v0; g_s[0] = 0; g_np = 1;
     float t = 0, s = 0;
     const float sp = Len(v0) > 1.0f ? Len(v0) : 1.0f;
@@ -641,6 +641,6 @@ KCSE_PLUGIN_LOAD(kcse)
             env->pConsole->RegisterCVarInt("tp_ghost_flag", &g_ghostFlag, g_ghostFlag, VF_NULL, "Trajectory preview: aux render flag(s) added in tp_ghost 2");
         }
     });
-    TP_LOG("v4.8 loaded: hooks charging=%d aiming=%d instant=%d hit=%d frustum=%d -> %s", h1, h2, h3, h4, h5, g_ready ? "ready" : "OFF");
+    TP_LOG("v4.8.1 loaded: hooks charging=%d aiming=%d instant=%d hit=%d frustum=%d -> %s", h1, h2, h3, h4, h5, g_ready ? "ready" : "OFF");
     return true;
 }
