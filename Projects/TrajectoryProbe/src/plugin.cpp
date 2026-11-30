@@ -1,4 +1,4 @@
-// TrajectoryProbe v4 -- real-time ranged trajectory preview for KCD2 1.5.6 (Steam, WHGame TimeDateStamp 0x6A350E20).
+// TrajectoryProbe v4.7 -- real-time ranged trajectory preview for KCD2 1.5.6 (Steam, WHGame TimeDateStamp 0x6A350E20).
 //
 // How it works (all addresses reverse-engineered from WHGame 1.5.6, see FINDINGS):
 //   * Runs ONLY inside the game's own shooting-action updates (C_ActorActionShootingCharging / Aiming /
@@ -9,9 +9,10 @@
 //   * Launch speed = the game's own speed function (0x289B594): Power, limb, arrow weight, draw, perks.
 //   * Path = analytic parabola (arrow.xml: gravity 9.0, no drag); collision = the same RayWorldIntersection
 //     helper and flags (objtypes 0x11F, flags 0x40F) the game's fire routine uses.
-//   * Drawing = engine aux geometry, world-space triangles: a horizontal ribbon of fixed metric width, so it
-//     thins with distance by itself and is hidden behind geometry (depth test on).  Impact = ring lying on
-//     the hit surface.
+//   * Drawing = engine aux geometry, built on the renderer main thread every frame from the last prediction:
+//     a camera-facing ribbon of fixed metric width (thins with distance, hidden behind geometry, never seen
+//     edge-on), and an impact marker that always faces the camera, is pulled toward the camera so grass,
+//     terrain and character meshes cannot swallow it, and never shrinks below tp_ring_minpx pixels.
 // The build refuses to run on any other WHGame build (TimeDateStamp check).
 #include <MinHook.h>
 #include <windows.h>
@@ -50,6 +51,9 @@ int   g_log    = 1;        // tp_log
 float g_width  = 0.035f;   // tp_width : ribbon width (m)
 float g_grav   = 9.0f;     // tp_g     : gravity (arrow.xml)
 float g_ring   = 0.075f;   // tp_ring  : impact disc radius (m) -- about a palm
+float g_ringMinPx = 7.0f;  // tp_ring_minpx : impact disc never smaller than this on screen (px radius)
+int   g_ringAlpha = 215;   // tp_ring_alpha : disc fill opacity 0..255
+int   g_ringRgb   = 0xF2DDB0; // tp_ring_rgb : disc fill colour 0xRRGGBB (light beige)
 
 bool g_ready = false;      // all checks passed
 
@@ -98,7 +102,7 @@ void* Aux()
     return VCall<void*>(env->pRenderer, 0x638 / 8);
 }
 
-constexpr int kMaxTri = 2400;          // vertices
+constexpr int kMaxTri = 4000;          // vertices: 2 ribbons x 319 quads + disc
 V3     g_vtx[kMaxTri];
 ColorB g_col[kMaxTri];
 int    g_nv = 0;
@@ -112,12 +116,12 @@ inline void Tri(V3 a, ColorB ca, V3 b, ColorB cb, V3 c, ColorB cc)
 }
 
 // ---- prediction ----------------------------------------------------------------------------------
-constexpr int kMaxPts = 220;
+constexpr int kMaxPts = 320;
 V3    g_pts[kMaxPts];
 V3    g_vel[kMaxPts];
 float g_s[kMaxPts];        // path length
 int   g_np = 0;
-bool  g_hit = false;
+bool  g_hit = false, g_hitTerrain = false;
 V3    g_hp{}, g_hn{ 0, 0, 1 };
 
 // last prediction, for the calibration log on release / hit
@@ -136,6 +140,7 @@ constexpr unsigned kRayColl = 0xFFFFu & ~((1u << 2) | (1u << 4) | (1u << 13) | (
 constexpr unsigned kRayFlags = 0x40Fu | (kRayColl << 16);
 void* g_skip[2] = {};
 int   g_nSkip = 0;
+bool g_rayTerrain = false;
 bool Ray(V3 a, V3 b, V3& hp, V3& hn)
 {
     auto* env = SSystemGlobalEnvironment::GetInstance();
@@ -146,17 +151,18 @@ bool Ray(V3 a, V3 b, V3& hp, V3& hn)
                         nullptr, 0, "TrajectoryPreview");
     if (n <= 0 || h.dist <= 0.0f) return false;
     hp = { h.pt[0], h.pt[1], h.pt[2] }; hn = { h.n[0], h.n[1], h.n[2] };
+    g_rayTerrain = h.bTerrain != 0;
     return true;
 }
 
 void Simulate(V3 p0, V3 v0)
 {
-    g_np = 0; g_hit = false;
+    g_np = 0; g_hit = false; g_hitTerrain = false;
     g_pts[0] = p0; g_vel[0] = v0; g_s[0] = 0; g_np = 1;
     float t = 0, s = 0;
     const float sp = Len(v0) > 1.0f ? Len(v0) : 1.0f;
     while (g_np < kMaxPts) {
-        const float ds = (0.12f + 0.025f * s) > 4.0f ? 4.0f : (0.12f + 0.025f * s);   // dense near, sparse far
+        const float ds = (0.12f + 0.025f * s) > 6.0f ? 6.0f : (0.12f + 0.025f * s);   // dense near, sparse far
         t += ds / sp;
         const V3 p = { p0.x + v0.x * t, p0.y + v0.y * t, p0.z + v0.z * t - 0.5f * g_grav * t * t };
         const V3 v = { v0.x, v0.y, v0.z - g_grav * t };
@@ -167,13 +173,13 @@ void Simulate(V3 p0, V3 v0)
             if (Ray(prev, p, hp, hn)) {
                 s += Len(hp - prev);
                 g_pts[g_np] = hp; g_vel[g_np] = v; g_s[g_np] = s; ++g_np;
-                g_hit = true; g_hp = hp; g_hn = hn;
+                g_hit = true; g_hp = hp; g_hn = hn; g_hitTerrain = g_rayTerrain;
                 return;
             }
         }
         s += seg;
         g_pts[g_np] = p; g_vel[g_np] = v; g_s[g_np] = s; ++g_np;
-        if (s > 320.0f || t > 9.0f) return;
+        if (s > 1000.0f || t > 20.0f) return;            // v4.6 stopped at 320 m: high shots ended mid-air
     }
 }
 
@@ -181,9 +187,6 @@ void Simulate(V3 p0, V3 v0)
 // renderer (that is also why the game's own wh_w_DebugTrajectory shows nothing).  The preview is therefore
 // computed in the action update and handed to the main thread, which submits it once per frame.
 SRWLOCK g_lock = SRWLOCK_INIT;
-V3     g_shV[kMaxTri];
-ColorB g_shC[kMaxTri];
-int    g_shN = 0, g_shRib = 0;
 double g_shStamp = -1.0;
 int    g_dbgLine = 0;                    // tp_debugline
 float  g_near = 1.5f;                    // tp_near : first metres drawn as an overlay (the bow hand hides them)
@@ -198,9 +201,7 @@ double Now();
 void Publish()
 {
     AcquireSRWLockExclusive(&g_lock);
-    std::memcpy(g_shV, g_vtx, sizeof(V3) * g_nv);
-    std::memcpy(g_shC, g_col, sizeof(ColorB) * g_nv);
-    g_shN = g_nv; g_shRib = g_nRibbon; g_shStamp = Now();
+    g_shStamp = Now();
     g_shNp = g_np; std::memcpy(g_shP, g_pts, sizeof(V3) * g_np); std::memcpy(g_shS, g_s, sizeof(float) * g_np);
     g_shHit = g_hit; g_shHp = g_hp; g_shHn = g_hn;
     g_lnN = 0;                                              // line list: segment pairs along the path
@@ -208,65 +209,151 @@ void Publish()
     ReleaseSRWLockExclusive(&g_lock);
 }
 DWORD g_hookTid = 0;
-// Thick aux lines are expanded to screen-space quads and are not hidden by the first-person hands (the red
-// test line proved it).  Used for (a) the first tp_near metres, which sit right behind the bow hand, with a
-// pixel width matched to the ribbon's perspective width, and (b) the rim of the impact disc so it never
-// disappears in grass.
-void DrawOverlays(void* aux)
+
+// ---- drawing (renderer main thread) -------------------------------------------------------------------
+struct CamInfo { V3 p, fwd, right, up; float focal; };
+bool GetCam(CamInfo& ci)
 {
     auto* env = SSystemGlobalEnvironment::GetInstance();
-    if (!env || !env->pSystem || g_shNp < 2) return;
+    if (!env || !env->pSystem) return false;
     const CCamera& cam = env->pSystem->GetViewCamera();
     const Vec3 cp = cam.m_Matrix.GetTranslation();
-    const Vec3 cd = cam.GetViewdir();
-    const V3 camP{ cp.x, cp.y, cp.z }, camD{ cd.x, cd.y, cd.z };
+    const Vec3 c0 = cam.m_Matrix.GetColumn0(), c1 = cam.m_Matrix.GetColumn1(), c2 = cam.m_Matrix.GetColumn2();
+    ci.p = { cp.x, cp.y, cp.z };
+    ci.right = Norm(V3{ c0.x, c0.y, c0.z }, V3{ 1, 0, 0 });
+    ci.fwd   = Norm(V3{ c1.x, c1.y, c1.z }, V3{ 0, 1, 0 });
+    ci.up    = Norm(V3{ c2.x, c2.y, c2.z }, V3{ 0, 0, 1 });
     const float fov = cam.m_fov > 0.1f && cam.m_fov < 3.0f ? cam.m_fov : 1.0f;
     const float hpx = cam.m_Height > 100 ? static_cast<float>(cam.m_Height) : 1080.0f;
-    const float focal = (hpx * 0.5f) / std::tan(fov * 0.5f);
+    ci.focal = (hpx * 0.5f) / std::tan(fov * 0.5f);
+    return true;
+}
+
+// Ribbon facing the camera.  Until v4.6 the ribbon lay flat (sides = vel x up): wherever the arc crossed the
+// camera's eye height it was seen edge-on and shrank to nothing -- the "gap in the middle" of the arc.  The
+// side vector is now perpendicular to both the path tangent and the line to the camera, one per point so
+// neighbouring quads share their edge exactly.
+V3 g_side[kMaxPts];
+void BuildRibbon(const CamInfo& ci)
+{
+    g_nv = 0;
+    const int n = g_shNp;
+    for (int i = 0; i < n; ++i) {
+        const V3 t = Norm(g_shP[i + 1 < n ? i + 1 : i] - g_shP[i > 0 ? i - 1 : i], ci.fwd);
+        const V3 toCam = ci.p - g_shP[i];
+        V3 sd = Cross(t, toCam);
+        if (Len(sd) < 1e-5f) sd = Cross(t, ci.up);
+        g_side[i] = Norm(sd, ci.right);
+    }
+    const float sEnd = g_shS[n - 1];
+    auto alphaAt = [&](float s, float base) -> std::uint8_t {
+        float a = base;
+        if (!g_shHit && s > sEnd - 20.0f) a *= (sEnd - s) / 20.0f;   // fade out where nothing is hit
+        return static_cast<std::uint8_t>(a < 0 ? 0 : a);
+    };
+    auto ribbon = [&](float width, std::uint8_t r, std::uint8_t g, std::uint8_t b, float baseA) {
+        const float hw = width * 0.5f;
+        for (int i = 0; i + 1 < n; ++i) {
+            if (g_shS[i + 1] <= g_near) continue;              // near part: screen overlay
+            const V3 a = g_shP[i] - g_side[i] * hw, b2 = g_shP[i] + g_side[i] * hw;
+            const V3 c = g_shP[i + 1] - g_side[i + 1] * hw, d = g_shP[i + 1] + g_side[i + 1] * hw;
+            const ColorB k0{ r, g, b, alphaAt(g_shS[i], baseA) }, k1{ r, g, b, alphaAt(g_shS[i + 1], baseA) };
+            Tri(a, k0, b2, k0, c, k1);
+            Tri(b2, k0, d, k1, c, k1);
+        }
+    };
+    ribbon(g_width * 1.9f, 0, 0, 0, 70.0f);                    // soft dark edge for contrast
+    ribbon(g_width, 205, 205, 205, 175.0f);
+    g_nRibbon = g_nv;
+}
+
+// Impact marker.  Until v4.6 the disc lay on the hit surface 3 cm out, depth-tested: in grass, on displaced
+// terrain and on people/animals (the ray hits the physics proxy, which sits INSIDE the visible body mesh) the
+// fill was buried and only the thin dark rim line showed; at range a palm-sized disc was also 1-2 px.
+// Now: the disc faces the camera, sits on the line hit point -> camera, pulled up to 0.8 m toward the camera
+// (same spot on screen, out of grass and bodies), and keeps at least tp_ring_minpx pixels of radius.
+// Fill = light beige (tp_ring_rgb / tp_ring_alpha), then a dark brown rim for bright ground and a pale outer
+// halo so it still reads at night.
+void DrawImpact(void* aux, const CamInfo& ci)
+{
+    if (!g_shHit) return;
+    const V3 toCam = ci.p - g_shHp;
+    const float dist = Len(toCam);
+    if (dist < 0.2f) return;
+    const float pull = (0.8f < dist * 0.4f) ? 0.8f : dist * 0.4f;
+    const V3 c = g_shHp + toCam * (pull / dist);
+    const float depth = Dot(c - ci.p, ci.fwd);
+    if (depth < 0.05f) return;
+    float rpx = g_ring * ci.focal / Len(g_shHp - ci.p);     // true size at the hit point
+    if (rpx < g_ringMinPx) rpx = g_ringMinPx;
+    if (rpx > 120.0f) rpx = 120.0f;
+    const float px2w = depth / ci.focal;                     // world metres per pixel at the marker
+    const float r = rpx * px2w;
+    const V3 u = ci.right, w = ci.up;
+    constexpr int seg = 40;
+
+    // fill: triangle fan (one translucent layer, no overlap)
+    int a = g_ringAlpha < 0 ? 0 : (g_ringAlpha > 255 ? 255 : g_ringAlpha);
+    const ColorB fill{ static_cast<std::uint8_t>((g_ringRgb >> 16) & 0xFF), static_cast<std::uint8_t>((g_ringRgb >> 8) & 0xFF),
+                       static_cast<std::uint8_t>(g_ringRgb & 0xFF), static_cast<std::uint8_t>(a) };
+    const int base = g_nv;
+    for (int i = 0; i < seg; ++i) {
+        const float a0 = 6.2831853f * i / seg, a1 = 6.2831853f * (i + 1) / seg;
+        Tri(c, fill, c + u * (std::cos(a0) * r) + w * (std::sin(a0) * r), fill,
+            c + u * (std::cos(a1) * r) + w * (std::sin(a1) * r), fill);
+    }
+    if (g_nv > base)
+        VCall<void>(aux, 0xA0 / 8, static_cast<const V3*>(g_vtx + base), static_cast<std::uint32_t>(g_nv - base),
+                    static_cast<const ColorB*>(g_col + base));
+
+    // rims: screen-space thick lines
+    auto ring = [&](float radius, ColorB col, float thick) {
+        V3 v[seg * 2];
+        for (int i = 0; i < seg; ++i) {
+            const float a0 = 6.2831853f * i / seg, a1 = 6.2831853f * (i + 1) / seg;
+            v[i * 2]     = c + u * (std::cos(a0) * radius) + w * (std::sin(a0) * radius);
+            v[i * 2 + 1] = c + u * (std::cos(a1) * radius) + w * (std::sin(a1) * radius);
+        }
+        VCall<void>(aux, 0x68 / 8, static_cast<const V3*>(v), static_cast<std::uint32_t>(seg * 2), &col, thick);
+    };
+    ring(r + 1.2f * px2w, ColorB{ 70, 50, 25, 235 }, 2.5f);     // dark brown rim
+    ring(r + 3.4f * px2w, ColorB{ 255, 246, 220, 190 }, 1.6f);  // pale halo for dark scenes
+}
+
+// Thick aux lines are expanded to screen-space quads and are not hidden by the first-person hands (the red
+// test line proved it).  Used for the first tp_near metres, which sit right behind the bow hand, with a pixel
+// width matched to the ribbon's perspective width.
+void DrawNear(void* aux, const CamInfo& ci)
+{
     const ColorB grey{ 205, 205, 205, 175 };
     for (int i = 0; i + 1 < g_shNp && g_shS[i] < g_near; ++i) {
         V3 seg[2] = { g_shP[i], g_shP[i + 1] };
-        const float depth = Dot(((seg[0] + seg[1]) * 0.5f) - camP, camD);
+        const float depth = Dot(((seg[0] + seg[1]) * 0.5f) - ci.p, ci.fwd);
         if (depth < 0.05f) continue;
-        float px = g_width * focal / depth;
+        float px = g_width * ci.focal / depth;
         px = px < 1.5f ? 1.5f : (px > 60.0f ? 60.0f : px);
         VCall<void>(aux, 0x68 / 8, static_cast<const V3*>(seg), 2u, &grey, px);   // DrawLines(v, n, col&, thickness)
-    }
-    if (g_shHit) {
-        V3 n = Norm(g_shHn, V3{ 0, 0, 1 });
-        if (!(std::fabs(n.x) <= 1.01f && std::fabs(n.y) <= 1.01f && std::fabs(n.z) <= 1.01f)) n = V3{ 0, 0, 1 };
-        const V3 u = Norm(Cross(n, std::fabs(n.z) < 0.9f ? V3{ 0, 0, 1 } : V3{ 1, 0, 0 }));
-        const V3 w = Cross(n, u);
-        const V3 c = g_shHp + n * 0.03f;
-        constexpr int seg = 32;
-        V3 rim[seg * 2];
-        for (int i = 0; i < seg; ++i) {
-            const float a0 = 6.2831853f * i / seg, a1 = 6.2831853f * (i + 1) / seg;
-            rim[i * 2]     = c + u * (std::cos(a0) * g_ring) + w * (std::sin(a0) * g_ring);
-            rim[i * 2 + 1] = c + u * (std::cos(a1) * g_ring) + w * (std::sin(a1) * g_ring);
-        }
-        const ColorB dark{ 25, 25, 25, 230 };
-        VCall<void>(aux, 0x68 / 8, static_cast<const V3*>(rim), static_cast<std::uint32_t>(seg * 2), &dark, 2.5f);
     }
 }
 
 void DrawShared()                       // main thread, every frame
 {
     if (!g_on || !g_ready) return;
-    if (!TryAcquireSRWLockShared(&g_lock)) return;
-    const bool fresh = g_shN > 0 && (Now() - g_shStamp) < 0.12;   // stale -> preview ended
-    if (fresh) {
+    AcquireSRWLockShared(&g_lock);      // Publish only copies a few KB; never skip a frame (v4.6 used Try* -> flicker)
+    const bool fresh = g_shNp > 1 && (Now() - g_shStamp) < 0.12;   // stale -> preview ended
+    CamInfo ci{};
+    if (fresh && GetCam(ci)) {
         void* aux = Aux();
         if (aux) {
+            BuildRibbon(ci);
             std::uint32_t oldF = 0, tmp = 0, newF = kFlags;
             VCall<void*>(aux, 0x10 / 8, &oldF);                    // GetRenderFlags(&out)
             VCall<void*>(aux, 0x08 / 8, &tmp, &newF);              // SetRenderFlags(&old, &new)
-            VCall<void>(aux, 0xA0 / 8, static_cast<const V3*>(g_shV), static_cast<std::uint32_t>(g_shRib),
-                        static_cast<const ColorB*>(g_shC));      // ribbon: DrawTriangles(v, n, colours*)
-            if (g_shN > g_shRib)                                   // impact disc (same, proven flags)
-                VCall<void>(aux, 0xA0 / 8, static_cast<const V3*>(g_shV + g_shRib),
-                            static_cast<std::uint32_t>(g_shN - g_shRib), static_cast<const ColorB*>(g_shC + g_shRib));
-            DrawOverlays(aux);
+            if (g_nRibbon > 0)
+                VCall<void>(aux, 0xA0 / 8, static_cast<const V3*>(g_vtx), static_cast<std::uint32_t>(g_nRibbon),
+                            static_cast<const ColorB*>(g_col));    // ribbon: DrawTriangles(v, n, colours*)
+            DrawNear(aux, ci);
+            DrawImpact(aux, ci);
             if (g_dbgLine && g_lnN > 1) {                          // diagnostic centre line, opaque, pixel width
                 const ColorB c{ 255, 60, 60, 255 };
                 VCall<void>(aux, 0x68 / 8, static_cast<const V3*>(g_lnV), static_cast<std::uint32_t>(g_lnN),
@@ -281,7 +368,7 @@ void DrawShared()                       // main thread, every frame
             void* rnd = env ? static_cast<void*>(env->pRenderer) : nullptr;
             void* th  = rnd ? At<void*>(rnd, 0xF8) : nullptr;
             TP_LOG("draw thread=%lu hook thread=%lu renderer main/render=%u/%u aux=%p verts=%d", GetCurrentThreadId(),
-                   g_hookTid, th ? At<std::uint32_t>(th, 0xF0) : 0, th ? At<std::uint32_t>(th, 0xF4) : 0, aux, g_shN);
+                   g_hookTid, th ? At<std::uint32_t>(th, 0xF0) : 0, th ? At<std::uint32_t>(th, 0xF4) : 0, aux, g_nv);
         }
     }
     ReleaseSRWLockShared(&g_lock);
@@ -290,48 +377,7 @@ void DrawShared()                       // main thread, every frame
 void Render(float /*draw*/)
 {
     if (g_np < 2) return;
-    g_nv = 0;
-    const V3 up{ 0, 0, 1 };
-    const std::uint8_t cr = 205, cg = 205, cb = 205;          // one neutral grey: the path itself shows the draw
-    auto alphaAt = [&](float s, float base) -> std::uint8_t {
-        float a = base;
-        const float sEnd = g_s[g_np - 1];
-        if (!g_hit && s > sEnd - 20.0f) a *= (sEnd - s) / 20.0f; // fade out where nothing is hit
-        if (a < 0) a = 0;
-        return static_cast<std::uint8_t>(a);
-    };
-    auto ribbon = [&](float width, std::uint8_t r, std::uint8_t g, std::uint8_t b, float baseA) {
-        for (int i = 0; i + 1 < g_np; ++i) {
-            if (g_s[i + 1] <= g_near) continue;                // near part: screen overlay (DrawOverlays)
-            const V3 s0 = Norm(Cross(g_vel[i], up)) * (width * 0.5f);
-            const V3 s1 = Norm(Cross(g_vel[i + 1], up)) * (width * 0.5f);
-            const V3 a = g_pts[i] - s0, b2 = g_pts[i] + s0, c = g_pts[i + 1] - s1, d = g_pts[i + 1] + s1;
-            const ColorB k0{ r, g, b, alphaAt(g_s[i], baseA) }, k1{ r, g, b, alphaAt(g_s[i + 1], baseA) };
-            Tri(a, k0, b2, k0, c, k1);
-            Tri(b2, k0, d, k1, c, k1);
-        }
-    };
-    ribbon(g_width * 1.9f, 0, 0, 0, 70.0f);                // soft dark edge for contrast
-    ribbon(g_width, cr, cg, cb, 175.0f);
-    g_nRibbon = g_nv;
-    if (g_hit) {                                            // palm-sized disc lying on the hit surface
-        V3 n = Norm(g_hn, up);
-        if (!(std::fabs(n.x) <= 1.01f && std::fabs(n.y) <= 1.01f && std::fabs(n.z) <= 1.01f)) n = up;
-        const V3 u = Norm(Cross(n, std::fabs(n.z) < 0.9f ? up : V3{ 1, 0, 0 }));
-        const V3 w = Cross(n, u);
-        const V3 c = g_hp + n * 0.03f;
-        const float r = g_ring, ro = g_ring * 1.28f;
-        const ColorB fill{ cr, cg, cb, 225 }, edge{ 20, 20, 20, 200 };
-        constexpr int seg = 32;
-        for (int i = 0; i < seg; ++i) {
-            const float a0 = 6.2831853f * i / seg, a1 = 6.2831853f * (i + 1) / seg;
-            const V3 d0 = u * std::cos(a0) + w * std::sin(a0), d1 = u * std::cos(a1) + w * std::sin(a1);
-            Tri(c, fill, c + d0 * r, fill, c + d1 * r, fill);                        // disc
-            Tri(c + d0 * r, edge, c + d0 * ro, edge, c + d1 * r, edge);              // dark rim
-            Tri(c + d1 * r, edge, c + d0 * ro, edge, c + d1 * ro, edge);
-        }
-    }
-    Publish();
+    Publish();                          // geometry is built on the main thread from these points (camera-facing)
 }
 
 double Now()
@@ -379,8 +425,8 @@ void Preview(void* action, float draw)
     g_lastHitOk = g_hit; g_lastImpact = g_hp;
     if (g_log && Now() - g_lastLog > 1.0) {
         g_lastLog = Now();
-        TP_LOG("draw=%.3f v=%.2f pos=(%.2f,%.2f,%.2f) dir=(%.3f,%.3f,%.3f) pts=%d hit=%d (%.2f,%.2f,%.2f) n=(%.2f,%.2f,%.2f) path=%.1f",
-               draw, speed, pos.x, pos.y, pos.z, dir.x, dir.y, dir.z, g_np, g_hit ? 1 : 0, g_hp.x, g_hp.y, g_hp.z,
+        TP_LOG("draw=%.3f v=%.2f pos=(%.2f,%.2f,%.2f) dir=(%.3f,%.3f,%.3f) pts=%d hit=%d terr=%d (%.2f,%.2f,%.2f) n=(%.2f,%.2f,%.2f) path=%.1f",
+               draw, speed, pos.x, pos.y, pos.z, dir.x, dir.y, dir.z, g_np, g_hit ? 1 : 0, g_hitTerrain ? 1 : 0, g_hp.x, g_hp.y, g_hp.z,
                g_hn.x, g_hn.y, g_hn.z, g_s[g_np - 1]);
     }
 }
@@ -475,7 +521,7 @@ std::uint32_t MainTid()
 }
 void OnFrustum()
 {
-    if (!g_on || !g_ready || g_shN == 0) return;
+    if (!g_on || !g_ready || g_shNp < 2) return;
     if (GetCurrentThreadId() != MainTid()) return;
     auto* env = SSystemGlobalEnvironment::GetInstance();
     if (!env || !env->pTimer) return;
@@ -496,7 +542,7 @@ void __fastcall hkFrustum(void* a, void* b, void* c, void* d)
 
 }  // namespace
 
-KCSE_PLUGIN_INFO("TrajectoryProbe", "zz_levelcap modpack", 4);
+KCSE_PLUGIN_INFO("TrajectoryProbe", "zz_levelcap modpack", 5);
 KCSE_PLUGIN_LOAD(kcse)
 {
     const std::uint32_t stamp = REL::Module::get().timestamp();
@@ -527,8 +573,11 @@ KCSE_PLUGIN_LOAD(kcse)
             env->pConsole->RegisterCVarInt("tp_debugline", &g_dbgLine, g_dbgLine, VF_NULL, "Trajectory preview: red diagnostic centre line");
             env->pConsole->RegisterCVarFloat("tp_near", &g_near, g_near, VF_NULL, "Trajectory preview: metres drawn over the hands");
             env->pConsole->RegisterCVarFloat("tp_ring", &g_ring, g_ring, VF_NULL, "Trajectory preview: impact ring radius (m)");
+            env->pConsole->RegisterCVarFloat("tp_ring_minpx", &g_ringMinPx, g_ringMinPx, VF_NULL, "Trajectory preview: minimum impact disc radius on screen (px)");
+            env->pConsole->RegisterCVarInt("tp_ring_alpha", &g_ringAlpha, g_ringAlpha, VF_NULL, "Trajectory preview: impact disc fill opacity 0..255");
+            env->pConsole->RegisterCVarInt("tp_ring_rgb", &g_ringRgb, g_ringRgb, VF_NULL, "Trajectory preview: impact disc fill colour 0xRRGGBB");
         }
     });
-    TP_LOG("v4.6 loaded: hooks charging=%d aiming=%d instant=%d hit=%d frustum=%d -> %s", h1, h2, h3, h4, h5, g_ready ? "ready" : "OFF");
+    TP_LOG("v4.7 loaded: hooks charging=%d aiming=%d instant=%d hit=%d frustum=%d -> %s", h1, h2, h3, h4, h5, g_ready ? "ready" : "OFF");
     return true;
 }
