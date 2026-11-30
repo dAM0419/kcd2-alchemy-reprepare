@@ -1,4 +1,4 @@
-// TrajectoryProbe v4.7 -- real-time ranged trajectory preview for KCD2 1.5.6 (Steam, WHGame TimeDateStamp 0x6A350E20).
+// TrajectoryProbe v4.8 -- real-time ranged trajectory preview for KCD2 1.5.6 (Steam, WHGame TimeDateStamp 0x6A350E20).
 //
 // How it works (all addresses reverse-engineered from WHGame 1.5.6, see FINDINGS):
 //   * Runs ONLY inside the game's own shooting-action updates (C_ActorActionShootingCharging / Aiming /
@@ -54,6 +54,11 @@ float g_ring   = 0.075f;   // tp_ring  : impact disc radius (m) -- about a palm
 float g_ringMinPx = 7.0f;  // tp_ring_minpx : impact disc never smaller than this on screen (px radius)
 int   g_ringAlpha = 215;   // tp_ring_alpha : disc fill opacity 0..255
 int   g_ringRgb   = 0xF2DDB0; // tp_ring_rgb : disc fill colour 0xRRGGBB (light beige)
+int   g_ghostMode  = 1;     // tp_ghost : faint copy of the ribbon drawn without depth test, so grass / bumps /
+                            //   the target never cut the arc; the normal depth-tested ribbon lies on top where
+                            //   the arc is unobstructed.  0 off, 1 screen-space thick lines, 2 triangles + tp_ghost_flag
+int   g_ghostAlpha = 80;    // tp_ghost_alpha : opacity of that faint copy 0..255
+int   g_ghostFlag  = 0x00400000; // tp_ghost_flag : extra aux render flag(s) meant as "depth test off" for mode 2
 
 bool g_ready = false;      // all checks passed
 
@@ -337,6 +342,59 @@ void DrawNear(void* aux, const CamInfo& ci)
     }
 }
 
+// Faint no-depth copy of the arc (two-pass look used by game UIs): occluded stretches stay visible, dimmer.
+// Mode 1 uses screen-space thick lines (the path that is not swallowed by grass/hands); the polyline is
+// thinned to >= 10 px steps on screen so the translucent joints, where neighbouring line quads overlap, are few.
+// Mode 2 re-submits the ribbon triangles with tp_ghost_flag added (for finding the build's depth-test-off bit).
+ColorB g_col2[kMaxTri];
+void DrawGhost(void* aux, const CamInfo& ci, std::uint32_t baseFlags)
+{
+    if (g_ghostMode <= 0 || g_ghostAlpha <= 0 || g_shNp < 2) return;
+    const int ga = g_ghostAlpha > 255 ? 255 : g_ghostAlpha;
+    const float sEnd = g_shS[g_shNp - 1];
+    auto fade = [&](float s) { float a = static_cast<float>(ga);
+        if (!g_shHit && s > sEnd - 20.0f) a *= (sEnd - s) / 20.0f; return a < 0 ? 0.0f : a; };
+    if (g_ghostMode == 2) {
+        if (g_nRibbon <= 0) return;
+        for (int i = 0; i < g_nRibbon; ++i) {
+            g_col2[i] = g_col[i];
+            g_col2[i].a = static_cast<std::uint8_t>(g_col[i].a * ga / 175);
+        }
+        std::uint32_t tmp = 0, f = baseFlags | static_cast<std::uint32_t>(g_ghostFlag);
+        VCall<void*>(aux, 0x08 / 8, &tmp, &f);
+        VCall<void>(aux, 0xA0 / 8, static_cast<const V3*>(g_vtx), static_cast<std::uint32_t>(g_nRibbon),
+                    static_cast<const ColorB*>(g_col2));
+        f = baseFlags;
+        VCall<void*>(aux, 0x08 / 8, &tmp, &f);
+        return;
+    }
+    // mode 1
+    auto proj = [&](V3 p, float& x, float& y, float& d) {
+        const V3 r = p - ci.p; d = Dot(r, ci.fwd);
+        if (d < 0.05f) return false;
+        x = Dot(r, ci.right) * ci.focal / d; y = Dot(r, ci.up) * ci.focal / d; return true;
+    };
+    int last = -1; float lx = 0, ly = 0, ld = 0;
+    for (int i = 0; i < g_shNp; ++i) {
+        if (g_shS[i] < g_near && i + 1 < g_shNp && g_shS[i + 1] <= g_near) continue;   // near part has its own overlay
+        float x, y, d;
+        if (!proj(g_shP[i], x, y, d)) { last = -1; continue; }
+        if (last < 0) { last = i; lx = x; ly = y; ld = d; continue; }
+        const bool end = (i == g_shNp - 1);
+        if (!end && (x - lx) * (x - lx) + (y - ly) * (y - ly) < 100.0f) continue;   // < 10 px: extend segment
+        V3 seg[2] = { g_shP[last], g_shP[i] };
+        const float dm = (ld + d) * 0.5f;
+        float px = g_width * ci.focal / dm;
+        px = px < 1.5f ? 1.5f : (px > 40.0f ? 40.0f : px);
+        const float a = fade(g_shS[i]);
+        if (a >= 1.0f) {
+            const ColorB c{ 205, 205, 205, static_cast<std::uint8_t>(a) };
+            VCall<void>(aux, 0x68 / 8, static_cast<const V3*>(seg), 2u, &c, px);
+        }
+        last = i; lx = x; ly = y; ld = d;
+    }
+}
+
 void DrawShared()                       // main thread, every frame
 {
     if (!g_on || !g_ready) return;
@@ -350,6 +408,7 @@ void DrawShared()                       // main thread, every frame
             std::uint32_t oldF = 0, tmp = 0, newF = kFlags;
             VCall<void*>(aux, 0x10 / 8, &oldF);                    // GetRenderFlags(&out)
             VCall<void*>(aux, 0x08 / 8, &tmp, &newF);              // SetRenderFlags(&old, &new)
+            DrawGhost(aux, ci, newF);                              // faint, no depth: under everything else
             if (g_nRibbon > 0)
                 VCall<void>(aux, 0xA0 / 8, static_cast<const V3*>(g_vtx), static_cast<std::uint32_t>(g_nRibbon),
                             static_cast<const ColorB*>(g_col));    // ribbon: DrawTriangles(v, n, colours*)
@@ -543,7 +602,7 @@ void __fastcall hkFrustum(void* a, void* b, void* c, void* d)
 
 }  // namespace
 
-KCSE_PLUGIN_INFO("TrajectoryProbe", "zz_levelcap modpack", 5);
+KCSE_PLUGIN_INFO("TrajectoryProbe", "zz_levelcap modpack", 6);
 KCSE_PLUGIN_LOAD(kcse)
 {
     const std::uint32_t stamp = REL::Module::get().timestamp();
@@ -577,8 +636,11 @@ KCSE_PLUGIN_LOAD(kcse)
             env->pConsole->RegisterCVarFloat("tp_ring_minpx", &g_ringMinPx, g_ringMinPx, VF_NULL, "Trajectory preview: minimum impact disc radius on screen (px)");
             env->pConsole->RegisterCVarInt("tp_ring_alpha", &g_ringAlpha, g_ringAlpha, VF_NULL, "Trajectory preview: impact disc fill opacity 0..255");
             env->pConsole->RegisterCVarInt("tp_ring_rgb", &g_ringRgb, g_ringRgb, VF_NULL, "Trajectory preview: impact disc fill colour 0xRRGGBB");
+            env->pConsole->RegisterCVarInt("tp_ghost", &g_ghostMode, g_ghostMode, VF_NULL, "Trajectory preview: faint no-depth copy of the arc (0 off, 1 thick lines, 2 triangles + tp_ghost_flag)");
+            env->pConsole->RegisterCVarInt("tp_ghost_alpha", &g_ghostAlpha, g_ghostAlpha, VF_NULL, "Trajectory preview: opacity of the no-depth copy 0..255");
+            env->pConsole->RegisterCVarInt("tp_ghost_flag", &g_ghostFlag, g_ghostFlag, VF_NULL, "Trajectory preview: aux render flag(s) added in tp_ghost 2");
         }
     });
-    TP_LOG("v4.7 loaded: hooks charging=%d aiming=%d instant=%d hit=%d frustum=%d -> %s", h1, h2, h3, h4, h5, g_ready ? "ready" : "OFF");
+    TP_LOG("v4.8 loaded: hooks charging=%d aiming=%d instant=%d hit=%d frustum=%d -> %s", h1, h2, h3, h4, h5, g_ready ? "ready" : "OFF");
     return true;
 }
