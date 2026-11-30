@@ -274,6 +274,7 @@ void BuildRibbon(const CamInfo& ci)
 // (same spot on screen, out of grass and bodies), and keeps at least tp_ring_minpx pixels of radius.
 // Fill = light beige (tp_ring_rgb / tp_ring_alpha), then a dark brown rim for bright ground and a pale outer
 // halo so it still reads at night.
+constexpr int kDiscSeg = 40;
 void DrawImpact(void* aux, const CamInfo& ci)
 {
     if (!g_shHit) return;
@@ -290,7 +291,7 @@ void DrawImpact(void* aux, const CamInfo& ci)
     const float px2w = depth / ci.focal;                     // world metres per pixel at the marker
     const float r = rpx * px2w;
     const V3 u = ci.right, w = ci.up;
-    constexpr int seg = 40;
+    constexpr int seg = kDiscSeg;
 
     // fill: triangle fan (one translucent layer, no overlap)
     int a = g_ringAlpha < 0 ? 0 : (g_ringAlpha > 255 ? 255 : g_ringAlpha);
@@ -308,7 +309,7 @@ void DrawImpact(void* aux, const CamInfo& ci)
 
     // rims: screen-space thick lines
     auto ring = [&](float radius, ColorB col, float thick) {
-        V3 v[seg * 2];
+        V3 v[kDiscSeg * 2];
         for (int i = 0; i < seg; ++i) {
             const float a0 = 6.2831853f * i / seg, a1 = 6.2831853f * (i + 1) / seg;
             v[i * 2]     = c + u * (std::cos(a0) * radius) + w * (std::sin(a0) * radius);
